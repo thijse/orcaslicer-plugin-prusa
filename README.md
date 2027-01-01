@@ -62,9 +62,9 @@ It follows Orca's light and dark themes.
 
 The **setup wizard** opens the first time you open the Prusa tab; later you find it under **Settings > Setup wizard**.
 
-1. **Log in to Prusa Connect** in your browser and paste the address the login ends on.
-2. **Pick your printer.** The plugin reads its network address, PrusaLink API key and camera from Prusa Connect, so there is nothing to type.
-3. **Save and test.** The wizard checks that the printer answers over your network.
+1. **Log in to Prusa Connect**, or enter your local server URL and choose **Pair local server**. A new local server requires a restart to approve network access; reopen the wizard and pair again afterward.
+2. **Pick your printer.** The plugin reads the connection details available from Connect. Local Connect may require you to enter PrusaLink details separately.
+3. **Save and test.** With local Connect you can skip PrusaLink setup, but files and uploads require it. Skipping keeps any existing PrusaLink settings.
 4. In Orca, turn on **Preferences > Developer > Use printer agents instead of print hosts**. Then select **Prusa (Link + Connect)** as the printer agent in the printer preset, and pick the printer in the Device tab.
 
 <details>
@@ -103,6 +103,12 @@ Report bugs and ideas in [Issues](https://github.com/thijse/orcaslicer-plugin-pr
 ## Prusa Connect login
 
 The plugin logs in to Prusa Connect with PrusaSlicer's sign-in: log in in the browser, then paste the `prusaslicer://login?code=…` address back into the Prusa tab. This is a stopgap until the plugin has its own sign-in registered with Prusa. Everything except Connect features works without logging in.
+
+### Prusa Connect Local
+
+In **Settings**, enter the local server's URL and choose **Pair local server**. For a new server, restart OrcaSlicer, approve its network permission, then choose **Pair local server** again. Approve the pairing in your browser, then choose **List printers** and select a printer. **Use cloud Connect** switches back to the cloud account.
+
+Local Connect supplies status, tool telemetry, camera snapshots, supported printer controls and pause/resume/stop. The plugin still uses PrusaLink for uploads and printer files; enter its password in **Connection**. Local Connect's material catalogue and material assignment are not supported yet. Pairing credentials sent over HTTP are unencrypted, so use HTTP only on a trusted network.
 
 ## For developers
 

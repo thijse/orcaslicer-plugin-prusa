@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
-from ...backends.connect import ConnectBackend
 from ...backends.prusalink import PrusaLinkBackend
 from ...setup_wizard import propose
 from .base import TabHandler
@@ -27,16 +26,23 @@ class SetupWizard(TabHandler):
         values = self.rt.settings.values
         self._post(
             "state",
-            logged_in=self.rt.tokens.logged_in,
-            configured=bool(values["prusalink"].get("host") and self.rt.settings.lan_secret),
+            logged_in=self.rt.connect_logged_in,
+            local=self.rt.local_connect,
+            local_url=values["connect"].get("local_url", ""),
+            automatic=message.get("automatic") is True,
+            configured=bool(
+                values["prusalink"].get("host")
+                or self.rt.connect_printer_uuid
+                or (self.rt.local_connect and self.rt.connect_logged_in)
+            ),
         )
 
     def printers(self, message: dict[str, Any]) -> None:
         def work() -> None:
-            if not self.rt.tokens.logged_in:
+            if not self.rt.connect_logged_in:
                 self._post("state", logged_in=False, configured=False)
                 return
-            self._post("printers", printers=ConnectBackend(self.rt.tokens, "").list_printers())
+            self._post("printers", printers=self.rt.connect_backend("").list_printers())
 
         self.page.in_background(work, "Listing your printers", resource="list-printers")
 
@@ -44,7 +50,7 @@ class SetupWizard(TabHandler):
         uuid = str(message.get("uuid") or "")
 
         def work() -> None:
-            cloud = ConnectBackend(self.rt.tokens, uuid)
+            cloud = self.rt.connect_backend(uuid)
             detail = cloud.fetch_printer()
             try:
                 cameras = cloud.list_cameras()
@@ -59,6 +65,9 @@ class SetupWizard(TabHandler):
 
     def apply(self, message: dict[str, Any]) -> None:
         patch = message.get("patch") or {}
+        if self.rt.local_connect and "printer_uuid" in (patch.get("connect") or {}):
+            connect = patch["connect"]
+            connect["local_printer_uuid"] = connect.pop("printer_uuid")
         password = str(message.get("password") or "")
         if password:
             patch.setdefault("prusalink", {})["password"] = password
@@ -70,8 +79,33 @@ class SetupWizard(TabHandler):
     def test(self, message: dict[str, Any]) -> None:
         settings = self.rt.settings
         host = settings.values["prusalink"].get("host", "")
+        local_only = message.get("local_only") is True
 
         def work() -> None:
+            if local_only:
+                uuid = self.rt.connect_printer_uuid
+                try:
+                    if not self.rt.local_connect or not self.rt.connect_logged_in or not uuid:
+                        raise RuntimeError("Pair with local Connect and select a printer first.")
+                    if self.rt.connect_backend(uuid).fetch_printer().get("uuid") != uuid:
+                        raise RuntimeError("Local Connect returned a different printer.")
+                except Exception as exc:
+                    self._post("tested", ok=False, text=f"Could not connect to local Prusa Connect: {exc}")
+                    return
+                self.rt.refresh_now()
+                self._post(
+                    "tested",
+                    ok=True,
+                    text=(
+                        "Connected to local Prusa Connect. "
+                        + (
+                            "Existing PrusaLink settings were kept."
+                            if host
+                            else "Add PrusaLink in Settings for files and uploads."
+                        )
+                    ),
+                )
+                return
             if not host:
                 self._post("tested", ok=False, text="No PrusaLink address yet.")
                 return

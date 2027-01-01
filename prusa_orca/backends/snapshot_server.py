@@ -41,6 +41,12 @@ class SnapshotServer:
         with self._lock:
             return self._image
 
+    def clear(self) -> None:
+        with self._lock:
+            self._image = None
+            self.changed_at = 0.0
+        self.last_error = ""
+
     def start(self) -> str:
         if self._httpd is not None:
             return self.url

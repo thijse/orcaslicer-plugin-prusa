@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
@@ -23,7 +24,7 @@ from prusa_orca.dialect import (
 from prusa_orca.materials import FilamentIdResolver, FilamentPreset, match_preset, pick_connect_material, tray_info_idx
 from prusa_orca.model import InterpretedPhase, JobState, PrinterTelemetry, RawPrinterState, ToolState
 from prusa_orca.phase import interpret_phase
-from prusa_orca.settings import Settings, orca_data_dir
+from prusa_orca.settings import Settings, default_data_dir, orca_data_dir
 
 
 def fixture(name):
@@ -262,6 +263,19 @@ class TestAuthHelpers(unittest.TestCase):
 
 
 class TestSettings(unittest.TestCase):
+    def test_default_data_dir_on_macos(self):
+        with patch.object(sys, "platform", "darwin"):
+            self.assertEqual(
+                default_data_dir(),
+                os.path.join(
+                    os.path.expanduser("~/Library/Application Support"),
+                    "OrcaSlicer",
+                    "orca_plugins",
+                    "plugin_data",
+                    "prusa_plugin",
+                ),
+            )
+
     def test_fill_from_connect_only_fills_empty_fields(self):
         with tempfile.TemporaryDirectory() as d:
             s = Settings(d)

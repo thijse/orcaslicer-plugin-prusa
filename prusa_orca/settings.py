@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 import threading
 from typing import Any
 
@@ -15,7 +16,14 @@ TOKENS_FILE = "connect_tokens.json"
 
 DEFAULTS: dict[str, Any] = {
     "prusalink": {"host": "", "username": "maker", "password": "", "api_key": ""},
-    "connect": {"enabled": True, "printer_uuid": "", "api_key": ""},
+    "connect": {
+        "enabled": True,
+        "printer_uuid": "",
+        "api_key": "",
+        "mode": "cloud",
+        "local_printer_uuid": "",
+        "local_url": "",
+    },
     # model_id of the printer in Orca's Prusa vendor profile; Orca matches it against the printer preset.
     "printer": {"name": "Prusa XL", "model_id": "prusa_xl_5t_01"},
     "camera": {"rtsp_url": ""},
@@ -37,8 +45,14 @@ DEFAULTS: dict[str, Any] = {
 
 
 def default_data_dir() -> str:
+    if sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support")
+    elif os.name == "nt":
+        base = os.path.expandvars(r"%APPDATA%")
+    else:
+        base = os.path.expanduser("~/.config")
     return os.path.join(
-        os.path.expandvars(r"%APPDATA%") if os.name == "nt" else os.path.expanduser("~/.config"),
+        base,
         "OrcaSlicer",
         "orca_plugins",
         "plugin_data",
@@ -114,6 +128,8 @@ class Settings:
         view = copy.deepcopy(self.values)
         for section, key in (("prusalink", "password"), ("prusalink", "api_key"), ("connect", "api_key")):
             view[section][key] = bool(view[section].get(key))
+        if view["connect"].get("mode") == "local":
+            view["connect"]["printer_uuid"] = view["connect"].get("local_printer_uuid", "")
         return view
 
     def fill_from_connect(self, detail: dict[str, Any]) -> list[str]:

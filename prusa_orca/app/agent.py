@@ -273,6 +273,18 @@ class PrusaPrinterAgent(pa.PrinterAgentBase):
         # Called on the UI thread: talk to the printer in the background.
         rt = runtime()
         lan = rt.backend.lan if rt.backend else None
+        if rt.local_connect:
+            try:
+                accepted = rt.run_commands(
+                    [({"pause": "PAUSE_PRINT", "resume": "RESUME_PRINT", "stop": "STOP_PRINT"}[action], {})],
+                    lambda errors: errors and warn("; ".join(errors)),
+                    label=f"{action.capitalize()} print",
+                    resource="job",
+                )
+            except TaskBusy as exc:
+                warn(str(exc))
+                return ERR_BUSY
+            return OK if accepted else ERR_NOT_SUPPORTED
         if lan is None:
             return -1
 

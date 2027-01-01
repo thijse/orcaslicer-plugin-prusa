@@ -24,7 +24,7 @@ from prusa_orca.app.host import orca
 
 if orca is not None:
     from prusa_orca.app.agent import PrusaPrinterAgent
-    from prusa_orca.app.orca_state import _configured_hosts
+    from prusa_orca.app.orca_state import _configured_hosts, record_declared_network_hosts
     from prusa_orca.app.page import PrusaPage
 
     @orca.plugin
@@ -46,5 +46,6 @@ if orca is not None:
             # Print jobs arrive as a .gcode.3mf in Orca's temp model folder, outside the plugin's allowed roots.
             jobs = os.path.join(tempfile.gettempdir(), "orcaslicer_model", "*")
             orca.request_permissions(network=hosts, fs_read=[jobs], threading=True)
+            record_declared_network_hosts(hosts)
             orca.register_capability(PrusaPrinterAgent)
             orca.register_capability(PrusaPage)

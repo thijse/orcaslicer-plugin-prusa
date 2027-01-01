@@ -17,6 +17,7 @@ from typing import Any
 from .. import printers
 from ..backends.aggregate import AggregateBackend
 from ..backends.connect import ConnectBackend, TokenStore
+from ..backends.connect_local import LocalConnectBackend, LocalTokenStore
 from ..backends.prusalink import PrusaLinkBackend
 from ..backends.snapshot_server import SnapshotServer
 from ..history import PrintHistory, PrintTracker
@@ -35,10 +36,13 @@ class Runtime:
     def __init__(self, data_dir: str) -> None:
         self.settings = Settings(data_dir)
         self.tokens = TokenStore(self.settings.tokens_path)
+        self.local_tokens = LocalTokenStore(os.path.join(data_dir, "connect_local_tokens.json"))
         self.lock = threading.Lock()
         self.backend: AggregateBackend | None = None
         self.presets: list[FilamentPreset] = []
         self.pending_verifier = ""
+        self.pending_local_pairing: threading.Event | None = None
+        self.pairing_lock = threading.Lock()
         self.listeners: list[Any] = []
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -161,9 +165,9 @@ class Runtime:
         host = values["prusalink"].get("host", "")
         lan = PrusaLinkBackend(host, self.settings.lan_secret, values["prusalink"].get("username", "maker")) if host else None
         cloud = None
-        uuid = values["connect"].get("printer_uuid", "")
-        if values["connect"].get("enabled", True) and uuid and self.tokens.logged_in:
-            cloud = ConnectBackend(self.tokens, uuid)
+        uuid = self.connect_printer_uuid
+        if values["connect"].get("enabled", True) and uuid and self.connect_logged_in:
+            cloud = self.connect_backend(uuid)
             debug = values.get("debug") or {}
             cloud.simulate_delay = float(debug.get("connect_delay", 0) or 0)
             cloud.simulate_down = bool(debug.get("connect_down"))
@@ -171,7 +175,27 @@ class Runtime:
             self.backend = AggregateBackend(lan, cloud, float(values["poll"].get("tools_seconds", 30.0)))
             self._supported = None
             self._supported_retry = 0.0
+            if self._snapshots is not None:
+                self._snapshots.clear()
         self._wake.set()
+
+    @property
+    def local_connect(self) -> bool:
+        return self.settings.values["connect"].get("mode") == "local"
+
+    @property
+    def connect_printer_uuid(self) -> str:
+        key = "local_printer_uuid" if self.local_connect else "printer_uuid"
+        return str(self.settings.values["connect"].get(key) or "")
+
+    @property
+    def connect_logged_in(self) -> bool:
+        return self.local_tokens.logged_in if self.local_connect else self.tokens.logged_in
+
+    def connect_backend(self, uuid: str) -> ConnectBackend:
+        if self.local_connect:
+            return LocalConnectBackend(self.local_tokens, uuid)
+        return ConnectBackend(self.tokens, uuid)
 
     @property
     def snapshot(self) -> PrinterTelemetry | None:
@@ -233,14 +257,17 @@ class Runtime:
         if cloud is None:
             return ""
         if self._snapshots is None:
-            source = {"url": ""}
+            source: dict[str, Any] = {"url": "", "backend": None}
 
             def fetch() -> bytes | None:
                 current = self.backend.cloud if self.backend else None
                 if current is None:
                     return None
+                if source["backend"] is not current:
+                    source["backend"], source["url"] = current, ""
                 source["url"] = source["url"] or current.snapshot_url()
-                return current.fetch_snapshot(source["url"]) if source["url"] else None
+                image = current.fetch_snapshot(source["url"]) if source["url"] else None
+                return image if self.backend and self.backend.cloud is current else None
 
             self._snapshots = SnapshotServer(fetch)
             self._snapshots.start()

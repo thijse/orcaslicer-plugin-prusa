@@ -7,9 +7,21 @@ import urllib.parse
 from typing import Any
 
 from .. import filament_sync
+from ..jsonview import obj, text
 from ..materials import FilamentIdResolver, FilamentPreset
 from ..settings import Settings, default_data_dir, orca_data_dir
-from .host import orca
+from .host import LOG, orca
+
+_declared_network_hosts: frozenset[str] = frozenset()
+
+
+def record_declared_network_hosts(hosts: list[str]) -> None:
+    global _declared_network_hosts
+    _declared_network_hosts = frozenset(hosts)
+
+
+def network_host_declared(host: str) -> bool:
+    return host in _declared_network_hosts
 
 
 def _configured_settings() -> Settings:
@@ -23,6 +35,17 @@ def _configured_hosts() -> list[str]:
     """The LAN hosts in the saved settings, as http:// URLs for request_permissions."""
     settings = _configured_settings()
     hosts = [settings.lan_base_url] if settings.lan_base_url else []
+    from ..backends.connect_local import LocalTokenStore, server_url
+
+    local = LocalTokenStore(os.path.join(settings.data_dir, "connect_local_tokens.json"))
+    if local.server:
+        hosts.append(local.server)
+    address = text(obj(settings.values, "connect"), "local_url")
+    if address:
+        try:
+            hosts.append(server_url(address))
+        except ValueError:
+            LOG.warning("ignoring invalid local Connect server URL in settings")
     camera = urllib.parse.urlsplit(settings.values["camera"].get("rtsp_url", "")).hostname
     if camera:
         hosts.append(f"http://{camera}")

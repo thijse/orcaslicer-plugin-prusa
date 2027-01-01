@@ -82,7 +82,8 @@ def telemetry_view(rt: Runtime) -> dict[str, Any]:
     t = rt.snapshot
     backend = rt.backend
     base = {
-        "logged_in": rt.tokens.logged_in,
+        "logged_in": rt.connect_logged_in,
+        "local_connect": rt.local_connect,
         "error": backend.last_error if backend else "",
         "name": rt.settings.values["prusalink"].get("host", ""),
         "printer_name": rt.settings.values["printer"].get("name", ""),

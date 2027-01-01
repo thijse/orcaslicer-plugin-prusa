@@ -155,7 +155,7 @@ class CatalogTab(TabHandler):
                 cloud = backend.cloud if backend else None
                 # Connect's search needs text; a brand or material filter alone stands in for it.
                 connect_text = query or brand or material
-                if not rt.tokens.logged_in or cloud is None:
+                if not rt.connect_logged_in or cloud is None:
                     connect_state = "login"
                 elif not connect_text:
                     connect_state = "ok"
@@ -236,7 +236,7 @@ class CatalogTab(TabHandler):
                     "loaded_name": " ".join(x for x in (tool.vendor, tool.name) if x) or tool.material,
                     "chosen": new_type,
                     "chosen_name": entry.title,
-                    "can_swap": rt.tokens.logged_in and not printing,
+                    "can_swap": rt.connect_logged_in and not rt.local_connect and not printing,
                     "printing": printing,
                 }
             )
@@ -291,7 +291,7 @@ class CatalogTab(TabHandler):
                 done.append(
                     f"The printer still has {printer_type(tool.material) if tool else 'its filament'} on T{tool_number}: load {new_type} before printing."
                 )
-            elif tool is not None and tool.is_loaded and rt.tokens.logged_in:
+            elif tool is not None and tool.is_loaded and rt.connect_logged_in:
                 try:
                     vendor = entry.brand or "Generic"
                     assigned = rt.assign_tool_material(
