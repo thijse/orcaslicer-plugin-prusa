@@ -21,7 +21,14 @@ from prusa_orca.dialect import (
     map_ams_to_prusa_tool_mapping,
     tool_mapping_problem,
 )
-from prusa_orca.materials import FilamentIdResolver, FilamentPreset, match_preset, pick_connect_material, tray_info_idx
+from prusa_orca.materials import (
+    FilamentIdResolver,
+    FilamentPreset,
+    match_preset,
+    pick_connect_material,
+    pick_local_material,
+    tray_info_idx,
+)
 from prusa_orca.model import InterpretedPhase, JobState, PrinterTelemetry, RawPrinterState, ToolState
 from prusa_orca.phase import interpret_phase
 from prusa_orca.settings import Settings, default_data_dir, orca_data_dir
@@ -219,6 +226,16 @@ class TestPickConnectMaterial(unittest.TestCase):
 
     def test_wrong_type_never_matches(self):
         self.assertIsNone(pick_connect_material(list(self.NODES[3:]), "Prusament", "Army Green", "PLA"))
+
+    def test_local_matching_never_guesses_a_colour_variant(self):
+        nodes = [
+            {"uuid": "blue", "material": {"name": "PLA Silk Blue", "abbreviation": "PLA", "brand": {"name": "Example"}}},
+            {"uuid": "red", "material": {"name": "PLA Silk Red", "abbreviation": "PLA", "brand": {"name": "Example"}}},
+        ]
+        self.assertIsNone(pick_local_material(nodes, "Example", "Example PLA Silk", "PLA"))
+        match = pick_local_material(nodes, "Example", "Example PLA Silk Blue", "PLA")
+        self.assertEqual(match["uuid"] if match else None, "blue")
+        self.assertIsNone(pick_local_material(nodes * 2, "Example", "Example PLA Silk Blue", "PLA"))
 
 
 class TestFilamentIdResolver(unittest.TestCase):

@@ -22,7 +22,7 @@ from ..backends.prusalink import PrusaLinkBackend
 from ..backends.snapshot_server import SnapshotServer
 from ..history import PrintHistory, PrintTracker
 from ..material_swap import PlannedSwap, swap_progress
-from ..materials import FilamentPreset, match_preset, pick_connect_material, tray_info_idx
+from ..materials import FilamentPreset, match_preset, pick_connect_material, pick_local_material, tray_info_idx
 from ..model import PrinterTelemetry, ToolState
 from ..settings import Settings, default_data_dir
 from ..tasks import Task, TaskBusy, TaskRunner
@@ -347,7 +347,9 @@ class Runtime:
     def filament_id_for(self, tool: ToolState) -> str:
         return tray_info_idx(tool, match_preset(tool, self.presets))
 
-    def assign_tool_material(self, tool_index: int, vendor: str, name: str, material_type: str, color: str) -> str:
+    def assign_tool_material(
+        self, tool_index: int, vendor: str, name: str, material_type: str, color: str, *, material_uuid: str = ""
+    ) -> str:
         """Record the closest Connect material on a tool (label only); returns what was assigned."""
         backend = self.backend
         cloud = backend.cloud if backend else None
@@ -355,14 +357,27 @@ class Runtime:
             raise RuntimeError("log in to Prusa Connect to change a tool's material")
         if backend.identity_error:
             raise RuntimeError(backend.identity_error)
-        nodes = cloud.search_materials(" ".join(x for x in (vendor, name) if x) or material_type, material_type)
-        if not nodes and vendor:
-            nodes = cloud.search_materials(name or material_type, material_type)
-        item = pick_connect_material(nodes, vendor, name, material_type, color)
-        if item is None:
-            raise RuntimeError(f"no {material_type} material in Connect matches {vendor} {name}".strip())
         snapshot = self.snapshot
         tool = next((t for t in (snapshot.tools if snapshot else []) if t.index == tool_index), None)
+        if self.local_connect and (tool is None or not tool.connect_id):
+            raise RuntimeError("The local Connect tool is unavailable; refresh printer status before assigning material.")
+        if self.local_connect and material_uuid:
+            item = {"uuid": material_uuid, "material": {"name": name, "brand": {"name": vendor}}}
+        else:
+            nodes = cloud.search_materials(" ".join(x for x in (vendor, name) if x) or material_type, material_type)
+            if not nodes and vendor:
+                nodes = cloud.search_materials(name or material_type, material_type)
+            item = (
+                pick_local_material(nodes, vendor, name, material_type, color)
+                if self.local_connect
+                else pick_connect_material(nodes, vendor, name, material_type, color)
+            )
+            if item is None:
+                if self.local_connect:
+                    raise RuntimeError(
+                        "No unique local material matches; choose the specific material and colour from the catalogue."
+                    )
+                raise RuntimeError(f"no {material_type} material in Connect matches {vendor} {name}".strip())
         cloud.assign_material(tool.connect_id if tool and tool.connect_id else str(tool_index), item)
         backend.refresh_tools()
         self._wake.set()

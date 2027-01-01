@@ -295,7 +295,12 @@ class CatalogTab(TabHandler):
                 try:
                     vendor = entry.brand or "Generic"
                     assigned = rt.assign_tool_material(
-                        tool.index, vendor, entry.name, catalog.base_material(entry.type).upper(), entry.color
+                        tool.index,
+                        vendor,
+                        entry.name,
+                        catalog.base_material(entry.type).upper(),
+                        entry.color,
+                        material_uuid=entry.connect_uuid if rt.local_connect and entry.source == catalog.SOURCE_CONNECT else "",
                     )
                     done.append(f"Recorded {assigned} on the tool in Prusa Connect.")
                 except Exception as exc:

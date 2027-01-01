@@ -42,6 +42,21 @@ class TestGcodeMeta(unittest.TestCase):
         self.assertEqual(meta.filament_used_g, [10.5, 0.0, 3.25])
         self.assertEqual(meta.nozzle_diameters, [0.4, 0.4, 0.6])
 
+    def test_read_indx_tool_changes_with_parameters(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "a.gcode")
+            with open(path, "w") as f:
+                f.write("T2 S1 L2 D0\nT7 S1 L0 D0\nT3invalid\n; filament_type = PLA;PLA;PETG;PLA;PLA;PLA;PLA;PLA\n")
+            meta = gcode_meta.read(path)
+
+        self.assertEqual(meta.used_tools, [2, 7])
+        printer = PrinterTelemetry(
+            connected=True, raw_state=RawPrinterState.IDLE, tools=tools("", "", "PETG", "", "", "", "", "PLA")
+        )
+        self.assertFalse(any("T4" in warning for warning in preflight.check(meta, printer, False).warnings))
+        printer.tools[2].is_loaded = False
+        self.assertTrue(any("T3: sliced for PETG" in warning for warning in preflight.check(meta, printer, False).warnings))
+
 
 class TestPreflight(unittest.TestCase):
     def setUp(self):

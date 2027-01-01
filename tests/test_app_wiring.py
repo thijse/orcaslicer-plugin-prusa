@@ -241,6 +241,76 @@ class TestAppWiring(unittest.TestCase):
             handler._job("pause")
         self.assertEqual(calls, ["PAUSE_PRINT"])
 
+    def test_local_material_assignment_uses_selected_catalogue_id_and_tool(self):
+        runtime_mod = importlib.import_module("prusa_orca.app.runtime")
+        from prusa_orca.model import PrinterTelemetry, ToolState
+
+        with tempfile.TemporaryDirectory() as folder:
+            rt = runtime_mod.Runtime(folder)
+            rt.settings.update({"connect": {"mode": "local"}})
+            cloud = Mock()
+            rt.backend = types.SimpleNamespace(
+                cloud=cloud,
+                identity_error="",
+                last_snapshot=PrinterTelemetry(tools=[ToolState(index=1, tool_number=2, connect_id="0.1")]),
+                refresh_tools=Mock(),
+            )
+            result = rt.assign_tool_material(1, "Example", "Silk Blue", "PLA", "#123456", material_uuid="chosen")
+            cloud.search_materials.assert_not_called()
+            self.assertEqual(cloud.assign_material.call_args.args[0], "0.1")
+            self.assertEqual(cloud.assign_material.call_args.args[1]["uuid"], "chosen")
+            self.assertEqual(result, "Example Silk Blue")
+            with self.assertRaisesRegex(RuntimeError, "tool is unavailable"):
+                rt.assign_tool_material(4, "Example", "Silk Blue", "PLA", "#123456", material_uuid="chosen")
+            cloud.assign_material.reset_mock()
+            cloud.search_materials.return_value = [
+                {"uuid": "blue", "material": {"name": "PLA Silk Blue", "abbreviation": "PLA", "brand": {"name": "Example"}}},
+                {"uuid": "red", "material": {"name": "PLA Silk Red", "abbreviation": "PLA", "brand": {"name": "Example"}}},
+            ]
+            with self.assertRaisesRegex(RuntimeError, "choose the specific material"):
+                rt.assign_tool_material(1, "Example", "Example PLA Silk", "PLA", "")
+            cloud.assign_material.assert_not_called()
+
+    def test_local_catalogue_choice_forwards_the_selected_material(self):
+        catalog_mod = importlib.import_module("prusa_orca.app.pages.catalog")
+        from prusa_orca.catalog import SOURCE_CONNECT, CatalogEntry
+        from prusa_orca.materials import FilamentPreset
+        from prusa_orca.model import PrinterTelemetry, ToolState
+
+        entry = CatalogEntry(
+            brand="Example", name="PLA Silk Blue", type="PLA", source=SOURCE_CONNECT, key="chosen", connect_uuid="chosen"
+        )
+        tool = ToolState(index=1, tool_number=2, material="PLA", is_loaded=True, connect_id="0.1")
+        rt = types.SimpleNamespace(
+            snapshot=PrinterTelemetry(tools=[tool]),
+            local_connect=True,
+            connect_logged_in=True,
+            settings=types.SimpleNamespace(data_dir="/unused"),
+            assign_tool_material=Mock(return_value="Example PLA Silk Blue"),
+        )
+        page = types.SimpleNamespace(say=Mock(), post_message=Mock(), in_background=lambda fn, *args, **kwargs: fn())
+        handler = catalog_mod.CatalogTab(page)
+        handler._results[entry.id] = entry
+        orca = types.SimpleNamespace(
+            host=types.SimpleNamespace(
+                preset=types.SimpleNamespace(
+                    bundles=types.SimpleNamespace(reload_local=Mock()), filament=types.SimpleNamespace(begin_update=Mock())
+                )
+            )
+        )
+        with (
+            patch.object(catalog_mod.CatalogTab, "rt", new_callable=PropertyMock, return_value=rt),
+            patch.object(catalog_mod, "collect_base_presets", return_value=[]),
+            patch.object(catalog_mod.catalog, "pick_base", return_value=(FilamentPreset(name="base"), "")),
+            patch.object(catalog_mod.catalog, "preset_values", return_value={}),
+            patch.object(catalog_mod, "local_bundle_dir", return_value="/unused"),
+            patch.object(catalog_mod, "write_preset"),
+            patch.object(catalog_mod, "recent"),
+            patch.object(catalog_mod, "orca", orca),
+        ):
+            handler.use({"key": entry.id, "tool": 2})
+        self.assertEqual(rt.assign_tool_material.call_args.kwargs["material_uuid"], "chosen")
+
     def test_denied_local_pairing_does_not_replace_cloud(self):
         settings_mod = importlib.import_module("prusa_orca.app.pages.settings")
         runtime_mod = importlib.import_module("prusa_orca.app.runtime")

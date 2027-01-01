@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -15,6 +18,9 @@ from ..model import JobState, PrinterTelemetry, RawPrinterState, ToolState
 from ..phase import interpret_phase
 from ..printers import MODELS
 from .connect import ConnectBackend, TokenStore
+
+LOG = logging.getLogger("prusa_orca")
+MATERIALS_PATH = "/api/v1/modules/com.github.aux.prusa3d.materials"
 
 COMMANDS = {
     "SET_NOZZLE_TEMPERATURE": "set_nozzle_temperature",
@@ -128,9 +134,12 @@ class LocalConnectBackend(ConnectBackend):
         self.local_tokens = tokens
         self.base = server_url(server or tokens.server)
         self._slot_heads: dict[int, int] = {}
+        self._materials_retry = 0.0
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
-    def request(self, path: str, body: dict[str, Any] | None = None, *, authenticated: bool = True) -> object:
+    def request(
+        self, path: str, body: dict[str, Any] | None = None, *, authenticated: bool = True, method: str | None = None
+    ) -> object:
         headers = {"Accept": "application/json"}
         if authenticated:
             headers["Authorization"] = "Bearer " + self.local_tokens.bearer_for(self.base)
@@ -138,9 +147,26 @@ class LocalConnectBackend(ConnectBackend):
         if body is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(body).encode()
-        request = urllib.request.Request(self.base + path, data=data, headers=headers)
+        request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         with self._opener.open(request, timeout=self.timeout) as response:
             return json.load(response)
+
+    def _materials_request(self, path: str, body: dict[str, Any] | None = None, *, method: str | None = None) -> object:
+        try:
+            if body is None and method is None:
+                return self.request(MATERIALS_PATH + path)
+            return self.request(MATERIALS_PATH + path, body, method=method)
+        except urllib.error.HTTPError as exc:
+            try:
+                problem = obj(json.load(exc))
+            except (ValueError, UnicodeDecodeError):
+                problem = {}
+            code = text(problem, "code")
+            if exc.code == 404 and code in ("", "core.validation/ROUTE_NOT_FOUND"):
+                raise RuntimeError("The Materials extension is not available on local Connect.") from exc
+            detail = text(problem, "detail") or text(problem, "title") or f"HTTP {exc.code}"
+            reason = text(obj(problem, "params"), "reason")
+            raise RuntimeError(f"Local Connect Materials: {detail}" + (f" ({reason})" if reason else "")) from exc
 
     def _device_path(self) -> str:
         return "/api/v1/devices/" + urllib.parse.quote(self.printer_uuid, safe="")
@@ -215,6 +241,7 @@ class LocalConnectBackend(ConnectBackend):
                 )
             )
         tools.sort(key=lambda tool: tool.index)
+        self._add_material_assignments(tools)
         active = next((tool for tool in tools if tool.is_active), tools[0] if tools else None)
         job_id = state.get("/job/id")
         job = JobState(
@@ -331,11 +358,68 @@ class LocalConnectBackend(ConnectBackend):
     def list_cameras(self) -> list[dict[str, Any]]:
         return objs(self.request("/api/v1/cameras?" + urllib.parse.urlencode({"device": self.printer_uuid})), "items")
 
+    def _add_material_assignments(self, tools: list[ToolState]) -> None:
+        if not tools or time.monotonic() < self._materials_retry:
+            return
+        path = "/printers/" + urllib.parse.quote(self.printer_uuid, safe="") + "/tools"
+        try:
+            rows = objs(self._materials_request(path), "tools")
+        except (RuntimeError, OSError, ValueError) as exc:
+            self._materials_retry = time.monotonic() + 60
+            LOG.warning("Could not read local Connect material assignments: %s", exc)
+            return
+        by_id = {text(row, "id"): obj(row, "assignment") for row in rows}
+        for tool in tools:
+            if not tool.is_loaded:
+                continue
+            assignment = by_id.get(tool.connect_id, {})
+            tool.name = text(assignment, "material_name")
+            tool.vendor = text(assignment, "brand_name")
+            color = text(assignment, "color_rgba")
+            if re.fullmatch(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?", color):
+                tool.color = color[:7]
+
+    def _material_search(self, query: str, material_type: str, first: int) -> list[dict[str, Any]]:
+        params: dict[str, str | int] = {"q": query, "class": "FFF", "limit": min(max(first, 1), 100)}
+        if material_type:
+            params["type"] = material_type
+        rows = objs(self._materials_request("/materials?" + urllib.parse.urlencode(params)), "rows")
+        return [
+            {
+                "uuid": uuid,
+                "isCustom": flag(row, "is_custom"),
+                "material": {
+                    "uuid": uuid,
+                    "name": text(row, "name"),
+                    "class": text(row, "class"),
+                    "type": text(row, "type"),
+                    "abbreviation": text(row, "type"),
+                    "brand": {"name": text(row, "brand_name")},
+                    "primaryColor": {"colorRgba": text(row, "color_rgba")},
+                },
+            }
+            for row in rows
+            if (uuid := text(row, "uuid"))
+        ]
+
     def catalog_materials(self, text: str, first: int = 60) -> list[dict[str, Any]]:
-        raise RuntimeError("The local Connect material catalog is not supported.")
+        return self._material_search(text, "", first)
 
     def search_materials(self, text: str, material_type: str = "", first: int = 20) -> list[dict[str, Any]]:
-        raise RuntimeError("The local Connect material catalog is not supported.")
+        return self._material_search(text, material_type, first)
 
     def assign_material(self, tool_id: str, item: dict[str, Any]) -> None:
-        raise RuntimeError("Assigning materials through local Connect is not supported.")
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", tool_id):
+            raise ValueError("Invalid local Connect tool ID.")
+        uuid = text(item, "uuid")
+        if not uuid:
+            raise ValueError("The local Connect material has no ID.")
+        path = "/printers/" + urllib.parse.quote(self.printer_uuid, safe="") + "/tools/" + urllib.parse.quote(tool_id, safe="")
+        result = obj(self._materials_request(path, {"material_uuid": uuid}, method="PUT"))
+        if (
+            text(result, "device_id") != self.printer_uuid
+            or text(result, "tool_id") != tool_id
+            or text(result, "material_uuid") != uuid
+        ):
+            raise RuntimeError("Local Connect did not confirm the requested material assignment.")
+        self._materials_retry = 0.0

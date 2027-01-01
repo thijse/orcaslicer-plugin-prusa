@@ -108,7 +108,7 @@ The plugin logs in to Prusa Connect with PrusaSlicer's sign-in: log in in the br
 
 In **Settings**, enter the local server's URL and choose **Pair local server**. For a new server, restart OrcaSlicer, approve its network permission, then choose **Pair local server** again. Approve the pairing in your browser, then choose **List printers** and select a printer. **Use cloud Connect** switches back to the cloud account.
 
-Local Connect supplies status, tool telemetry, camera snapshots, supported printer controls and pause/resume/stop. The plugin still uses PrusaLink for uploads and printer files; enter its password in **Connection**. Local Connect's material catalogue and material assignment are not supported yet. Pairing credentials sent over HTTP are unencrypted, so use HTTP only on a trusted network.
+Local Connect supplies status, tool telemetry, camera snapshots, supported printer controls and pause/resume/stop. Its official **Materials** extension supplies the local material catalogue and tool assignments when installed and accessible. Choose a specific material and colour when a generic slicer preset has multiple matches. The plugin still uses PrusaLink for uploads and printer files; enter its password in **Connection**. Pairing credentials sent over HTTP are unencrypted, so use HTTP only on a trusted network.
 
 ## For developers
 
