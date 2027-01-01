@@ -407,6 +407,12 @@ PAGES_HTML = r"""<!DOCTYPE html>
         <input type="text" id="code" placeholder="prusaslicer://login?code=...">
         <div class="btns"><button id="b-code" class="primary">Finish login</button></div>
       </div>
+      <div style="margin-top:12px">
+        <label for="local-url">Prusa Connect Local server URL</label>
+        <input type="text" id="local-url" placeholder="http://server:8080">
+        <div class="btns"><button id="b-local-pair">Pair local server</button><button id="b-cloud">Use cloud Connect</button></div>
+        <div style="color:var(--mu)">A new server needs an OrcaSlicer restart to approve network access. Local pairing opens your browser. HTTP sends credentials unencrypted; use a trusted network.</div>
+      </div>
     </div></div>
     <div class="box"><h4>Nozzles <small id="nz-preset"></small></h4>
       <table><thead><tr><th><input type="checkbox" id="nz-all" title="Select all"></th><th>Tool</th><th>Printer</th><th>Printer preset</th><th></th></tr></thead><tbody id="nozzles"></tbody></table>
@@ -460,6 +466,11 @@ PAGES_HTML = r"""<!DOCTYPE html>
       <li>Paste it below and press <b>Continue</b>.</li></ol>
     <div class="btns"><button id="w-open" class="primary">Open login page</button></div>
     <label for="w-code">Login address</label><input type="text" id="w-code" placeholder="prusaslicer://login?code=...">
+    <p>Or pair with a Prusa Connect Local server:</p>
+    <label for="w-local-url">Local server URL</label><input type="text" id="w-local-url" placeholder="http://server:8080">
+    <div class="btns"><button id="w-local-pair">Pair local server</button></div>
+    <p class="wnote">A new server requires an OrcaSlicer restart to approve network access. HTTP sends credentials unencrypted; use a trusted network.</p>
+    <p id="w-local-status" class="wnote"></p>
     <p class="alt">No Prusa Connect account? <a href="#" id="w-manual">Set up PrusaLink by hand</a>.</p>
   </div>
   <div class="wpane" data-s="printer">
@@ -469,6 +480,7 @@ PAGES_HTML = r"""<!DOCTYPE html>
   <div class="wpane" data-s="review">
     <p id="w-found-h">Found in Prusa Connect:</p><ul id="w-found" class="wfound"></ul>
     <div id="w-missing"></div><p id="w-notes" class="wnote"></p>
+    <p id="w-local-link-note" class="wnote">Skipping PrusaLink setup keeps any existing PrusaLink settings.</p>
     <div id="w-manual-fields">
       <label for="w-host">Printer IP address</label><input type="text" id="w-host" placeholder="for example 192.168.1.50">
       <label for="w-pw">PrusaLink password or API key</label><input type="password" id="w-pw">
@@ -479,7 +491,7 @@ PAGES_HTML = r"""<!DOCTYPE html>
   </div>
   <div class="wpane" data-s="test"><p id="w-result">Testing…</p></div>
   <div class="btns wnav"><button id="w-cancel">Close</button><span style="flex:1"></span>
-    <button id="w-back">Back</button><button id="w-next" class="primary">Continue</button></div>
+    <button id="w-back">Back</button><button id="w-skip-link">Skip PrusaLink setup</button><button id="w-next" class="primary">Continue</button></div>
 </div></div>
 
 <script>
@@ -585,20 +597,26 @@ PAGES_HTML = r"""<!DOCTYPE html>
     renderExtras(d.extras);
     renderNozzles(d.nozzles);
     filaments.render(d.filaments);
-    text('login', d.logged_in ? 'logged in' : 'not logged in');
-    show('b-login', !d.logged_in); show('b-logout', d.logged_in); show('login-code', !d.logged_in);
+    text('login', (d.local_connect ? 'Local: ' : 'Cloud: ') + (d.logged_in ? 'logged in' : 'not logged in'));
+    show('b-login', !d.local_connect && !d.logged_in); show('b-logout', d.logged_in); show('login-code', !d.local_connect && !d.logged_in);
   }
   var wizOffered = false;
   function renderSettings(s) {
-    // First run: nothing to talk to yet, so start with the wizard.
-    if (!wizOffered) { wizOffered = true; if (!s.prusalink.host && !s.connect.printer_uuid) wizOpen(); }
+    if (!wizOffered) { wizOffered = true; post({ command: 'wizard_state', automatic: true }); }
     if (document.activeElement !== $('s-host')) $('s-host').value = s.prusalink.host || '';
     if (document.activeElement !== $('s-uuid')) $('s-uuid').value = s.connect.printer_uuid || '';
     if (document.activeElement !== $('s-cam')) $('s-cam').value = s.camera.rtsp_url || '';
+    if (document.activeElement !== $('local-url')) $('local-url').value = s.connect.local_url || '';
+    $('local-url').dataset.mode = s.connect.mode || 'cloud';
     $('s-pw-set').textContent = (s.prusalink.password || s.prusalink.api_key) ? '(set)' : '(not set)';
     renderNotify(s.notify);
     $('s-follow').checked = !!(s.filament && s.filament.follow_printer);
     var p = $('printers');
+    var mode = s.connect.mode || 'cloud';
+    if (p.dataset.mode !== mode || !s.connect.printer_uuid) {
+      p.textContent = ''; var empty = document.createElement('option'); empty.value = ''; empty.textContent = '-'; p.appendChild(empty);
+      p.dataset.mode = mode;
+    }
     if (s.connect.printer_uuid && p.options.length <= 1 && p.value !== s.connect.printer_uuid) {
       p.textContent = '';
       var o = document.createElement('option'); o.value = s.connect.printer_uuid;
@@ -646,7 +664,14 @@ PAGES_HTML = r"""<!DOCTYPE html>
     if (m.type === 'open_finder' && !picking) pickOpen(m.tool);
     if (m.type === 'about') { $('ab-version').textContent = m.data.version; $('ab-kind').textContent = m.data.kind; $('ab-location').textContent = m.data.location; }
     if (m.type === 'wizard') onWizard(m);
-    if (m.type === 'message') { $('msg').textContent = m.text; toast(m.text); if ($('wiz').classList.contains('on')) $('w-next').disabled = false; }
+    if (m.type === 'message') {
+      $('msg').textContent = m.text; toast(m.text);
+      if ($('wiz').classList.contains('on')) {
+        $('w-next').disabled = false;
+        if (wiz.step === 'login' && $('w-local-status').textContent &&
+            (m.text.indexOf('Error:') === 0 || m.text.indexOf('Pairing local Connect:') === 0)) $('w-local-status').textContent = m.text;
+      }
+    }
     if (m.type === 'history') renderHistory(m.data);
     if (m.type === 'tasks') { renderTasks(m.data); if (m.finished && m.finished.state === 'timeout') toast(m.finished.label + ': ' + m.finished.error + '. It may still happen; check the printer.'); }
     if (m.type === 'history_shot') { var im = document.querySelector('.shot[data-name="' + m.name + '"]'); if (im) im.src = m.data; }
@@ -690,7 +715,7 @@ PAGES_HTML = r"""<!DOCTYPE html>
   }
 
   // Setup wizard: log in to Connect, pick the printer, review what Connect knows, test PrusaLink.
-  var wiz = { step: 'login', manual: false, proposal: null, busy: false };
+  var wiz = { step: 'login', manual: false, local: false, proposal: null };
   var WSTEPS = ['login', 'printer', 'review', 'test'];
   function wizShow(step) {
     wiz.step = step;
@@ -698,12 +723,14 @@ PAGES_HTML = r"""<!DOCTYPE html>
     document.querySelectorAll('#wiz .wsteps li').forEach(function (li, n) { li.classList.toggle('on', n === i); li.classList.toggle('done', n < i); });
     document.querySelectorAll('#wiz .wpane').forEach(function (p) { p.classList.toggle('on', p.dataset.s === step); });
     show('w-manual-fields', step === 'review' && (wiz.manual || !(wiz.proposal && wiz.proposal.patch.prusalink.api_key && wiz.proposal.patch.prusalink.host)));
+    show('w-local-link-note', step === 'review' && wiz.local && !wiz.manual);
     show('w-back', step !== 'login' && step !== 'test');
+    show('w-skip-link', step === 'review' && wiz.local && !wiz.manual);
     show('w-next', step !== 'printer');
     $('w-next').textContent = step === 'review' ? 'Save and test' : step === 'test' ? 'Done' : 'Continue';
     $('w-next').disabled = false;
   }
-  function wizOpen() { wiz.manual = false; wiz.proposal = null; $('wiz').classList.add('on'); post({ command: 'wizard_state' }); wizShow('login'); }
+  function wizOpen() { wiz.manual = false; wiz.local = false; wiz.proposal = null; $('w-local-status').textContent = ''; $('wiz').classList.add('on'); wizShow('login'); post({ command: 'wizard_state' }); }
   function wizClose() { $('wiz').classList.remove('on'); }
   function wizManual() {
     wiz.manual = true; wiz.proposal = { patch: { prusalink: {}, connect: {}, camera: {}, printer: {} }, found: [], missing: [], notes: [] };
@@ -711,12 +738,19 @@ PAGES_HTML = r"""<!DOCTYPE html>
     show('w-found-h', false); wizShow('review');
   }
   function onWizard(m) {
-    if (m.step === 'state') { if (m.logged_in && wiz.step === 'login') { wizShow('printer'); post({ command: 'wizard_printers' }); } }
-    else if (m.step === 'logged_in') { wizShow('printer'); post({ command: 'wizard_printers' }); }
+    if (m.step === 'state' && m.automatic) { if (!m.configured && !$('wiz').classList.contains('on')) wizOpen(); return; }
+    if (!$('wiz').classList.contains('on')) return;
+    if (m.step === 'state') {
+      $('w-local-url').value = m.local_url || '';
+      wiz.local = !!m.local;
+      if (m.logged_in && wiz.step === 'login') { wizShow('printer'); post({ command: 'wizard_printers' }); }
+    }
+    else if (m.step === 'logged_in') { wiz.local = !!m.local; wizShow('printer'); post({ command: 'wizard_printers' }); }
+    else if (m.step === 'local_status') { $('w-local-status').textContent = m.text; }
     else if (m.step === 'login_failed') { $('w-next').disabled = false; toast('Login failed: ' + m.text); }
     else if (m.step === 'printers') {
       var box = $('w-printers'); box.textContent = '';
-      if (!m.printers.length) { box.textContent = 'No printers in this Prusa account. Add the printer in Prusa Connect first, or set it up by hand.'; }
+      if (!m.printers.length) { box.textContent = 'No printers found. Add the printer in Prusa Connect first, or set it up by hand.'; }
       m.printers.forEach(function (p) {
         var b = document.createElement('button'); b.textContent = p.name;
         var s = document.createElement('small'); s.textContent = p.model; b.appendChild(s);
@@ -741,28 +775,39 @@ PAGES_HTML = r"""<!DOCTYPE html>
   $('w-cancel').onclick = wizClose;
   $('w-manual').onclick = function (e) { e.preventDefault(); wizManual(); };
   $('w-open').onclick = function () { post({ command: 'login_start' }); };
+  $('w-local-pair').onclick = function () {
+    var url = $('w-local-url').value.trim();
+    if (!url) { toast('Enter the local server URL.'); return; }
+    $('w-local-status').textContent = 'Starting local pairing…';
+    post({ command: 'local_pair', url: url, wizard: true });
+  };
   $('w-back').onclick = function () {
     if (wiz.step === 'test') { wizShow('review'); return; }
     wizShow(wiz.manual ? 'login' : WSTEPS[Math.max(0, WSTEPS.indexOf(wiz.step) - 1)]);
     if (wiz.step === 'printer') post({ command: 'wizard_printers' });
   };
+  function wizSave(localOnly) {
+      var patch = JSON.parse(JSON.stringify(wiz.proposal.patch));
+      var host = $('w-host').value.trim();
+      if (localOnly) { patch.prusalink = {}; }
+      else if ($('w-manual-fields').style.display !== 'none') {
+        if (!host) { toast('Enter the printer\'s IP address.'); return; }
+        patch.prusalink.host = host;
+        if (!$('w-pw').value && !patch.prusalink.api_key) { toast('Enter the PrusaLink password.'); return; }
+      }
+      var pw = localOnly ? '' : $('w-pw').value; $('w-pw').value = '';
+      $('w-result').textContent = localOnly ? 'Testing local Connect\u2026' : 'Testing the connection to the printer\u2026'; $('w-result').className = '';
+      wizShow('test');
+      post({ command: 'wizard_apply', patch: patch, password: pw, local_only: localOnly });
+  }
+  $('w-skip-link').onclick = function () { wizSave(true); };
   $('w-next').onclick = function () {
     if (wiz.step === 'login') {
       if (!$('w-code').value.trim()) { toast('Paste the login address first.'); return; }
       $('w-next').disabled = true;
       post({ command: 'login_finish', code: $('w-code').value.trim() }); $('w-code').value = '';
     } else if (wiz.step === 'review') {
-      var patch = JSON.parse(JSON.stringify(wiz.proposal.patch));
-      var host = $('w-host').value.trim();
-      if ($('w-manual-fields').style.display !== 'none') {
-        if (!host) { toast('Enter the printer\'s IP address.'); return; }
-        patch.prusalink.host = host;
-        if (!$('w-pw').value && !patch.prusalink.api_key) { toast('Enter the PrusaLink password.'); return; }
-      }
-      var pw = $('w-pw').value; $('w-pw').value = '';
-      $('w-result').textContent = 'Testing the connection to the printer\u2026'; $('w-result').className = '';
-      wizShow('test');
-      post({ command: 'wizard_apply', patch: patch, password: pw });
+      wizSave(false);
     } else if (wiz.step === 'test') { wizClose(); }
   };
   var ready = null;
@@ -1026,7 +1071,7 @@ PAGES_HTML = r"""<!DOCTYPE html>
     job: ['b-pause', 'b-resume', 'b-stop', 'b-print', 'hd-reprint'],
     'sync-nozzles': ['b-nz-preset', 'b-nz-printer'], 'sync-filaments': ['b-fs-orca', 'b-fs-printer'],
     catalog: ['b-cat'], 'catalog-import': ['#cat-list'],
-    files: ['b-files'], 'list-printers': ['b-printers'], login: ['b-code', 'b-login'], fill: ['b-fill'],
+    files: ['b-files'], 'list-printers': ['b-printers'], login: ['b-code', 'b-login', 'b-local-pair', 'w-local-pair'], fill: ['b-fill'],
     MOVE: ['#jog'], MOVE_Z: ['#jog'], HOME: ['#jog'], DISABLE_STEPPERS: ['b-motors'],
     SET_NOZZLE_TEMPERATURE: ['.set[data-cmd=SET_NOZZLE_TEMPERATURE]'], SET_HEATBED_TEMPERATURE: ['.set[data-cmd=SET_HEATBED_TEMPERATURE]'],
     SET_SPEED: ['.set[data-cmd=SET_SPEED]'], SET_FLOW: ['.set[data-cmd=SET_FLOW]'], 'tool-*': ['#tools-assign']
@@ -1219,8 +1264,11 @@ PAGES_HTML = r"""<!DOCTYPE html>
   $('b-logout').onclick = function () { post({ command: 'logout' }); };
   $('b-fill').onclick = function () { post({ command: 'fill_from_connect' }); };
   $('b-code').onclick = function () { post({ command: 'login_finish', code: $('code').value }); $('code').value = ''; };
+  $('b-local-pair').onclick = function () { post({ command: 'local_pair', url: $('local-url').value.trim() }); };
+  $('b-cloud').onclick = function () { post({ command: 'use_cloud' }); };
   $('b-save').onclick = function () {
-    var patch = { prusalink: { host: $('s-host').value.trim() }, connect: { printer_uuid: $('s-uuid').value.trim() }, camera: { rtsp_url: $('s-cam').value.trim() } };
+    var patch = { prusalink: { host: $('s-host').value.trim() }, connect: {}, camera: { rtsp_url: $('s-cam').value.trim() } };
+    patch.connect[$('local-url').dataset.mode === 'local' ? 'local_printer_uuid' : 'printer_uuid'] = $('s-uuid').value.trim();
     if ($('s-pw').value) patch.prusalink.password = $('s-pw').value;
     $('s-pw').value = '';
     post({ command: 'save_settings', patch: patch });

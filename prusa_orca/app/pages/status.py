@@ -38,7 +38,7 @@ class StatusTab(TabHandler):
         try:
             image = self.rt.snapshot_image()
         except Exception as exc:
-            hint = camera_hint(False, None, str(exc), self.rt.tokens.logged_in)
+            hint = camera_hint(False, None, str(exc), self.rt.connect_logged_in)
             self.page.post_message({"type": "snapshot", "hint": hint})
             raise
         changed_at, error = self.rt.snapshot_status()
@@ -48,7 +48,7 @@ class StatusTab(TabHandler):
             message["age"] = round(time.time() - changed_at)
         if image:
             message["data"] = "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")
-        message["hint"] = camera_hint(bool(image), message.get("age"), error, self.rt.tokens.logged_in)
+        message["hint"] = camera_hint(bool(image), message.get("age"), error, self.rt.connect_logged_in)
         self.page.post_message(message)
 
     def job(self, message: dict[str, Any]) -> None:
@@ -57,8 +57,18 @@ class StatusTab(TabHandler):
             self.page.in_background(lambda: self._job(action), f"{action.capitalize()} print", kind="job", resource="job")
 
     def _job(self, action: str) -> None:
-        lan = self.lan()
+        backend = self.rt.backend
+        lan = backend.lan if backend else None
+        if self.rt.local_connect and backend and backend.cloud:
+            if backend.identity_error:
+                self.page.say(backend.identity_error)
+                return
+            backend.cloud.command({"pause": "PAUSE_PRINT", "resume": "RESUME_PRINT", "stop": "STOP_PRINT"}[action])
+            self.page.say(f"{action.capitalize()} sent.")
+            self.rt.refresh_now()
+            return
         if lan is None:
+            self.page.say("Set the PrusaLink host in Settings first.")
             return
         status = lan.job_command(action)
         LOG.info("page job %s: HTTP %s", action, status)

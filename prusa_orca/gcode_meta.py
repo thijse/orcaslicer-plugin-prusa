@@ -109,9 +109,10 @@ def read(path: str) -> GcodeMeta:
         tail = f.read()
         f.seek(0)
         tools: set[int] = set()
-        pattern = re.compile(rb"^T(\d+)\s*(?:;|$)", re.M)
-        while chunk := f.read(1 << 22):
-            tools.update(int(m) for m in pattern.findall(chunk))
+        pattern = re.compile(rb"^T(\d+)(?=[ \t\r\n;]|$)")
+        for line in f:
+            if match := pattern.match(line):
+                tools.add(int(match.group(1)))
     meta = parse_text((head + b"\n" + tail).decode("utf-8", "replace"))
     meta.used_tools = sorted(t for t in tools if t < 32)
     return meta

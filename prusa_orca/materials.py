@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import cast
 
-from .jsonview import JsonObj, obj
+from .jsonview import JsonObj, obj, text
 from .model import ToolState
 
 
@@ -133,6 +133,33 @@ def pick_connect_material(nodes: list[JsonObj], vendor: str, name: str, material
 
     candidates = [n for n in nodes if _norm(obj(n, "material").get("abbreviation") or "") == want_type]
     return max(candidates, key=score) if candidates else None
+
+
+def pick_local_material(nodes: list[JsonObj], vendor: str, name: str, material_type: str, color: str = "") -> JsonObj | None:
+    """Match an exact local catalogue material without guessing between colour variants."""
+    brand = _norm(vendor)
+    desired = _norm(name)
+    if brand and desired.startswith(brand + " "):
+        desired = desired[len(brand) + 1 :]
+    wanted_color = color.lstrip("#").upper()[:6]
+    matches: list[JsonObj] = []
+    for node in nodes:
+        material = obj(node, "material")
+        candidate_brand = _norm(text(obj(material, "brand"), "name"))
+        candidate_name = _norm(text(material, "name"))
+        if candidate_brand and candidate_name.startswith(candidate_brand + " "):
+            candidate_name = candidate_name[len(candidate_brand) + 1 :]
+        if (
+            candidate_name != desired
+            or _norm(text(material, "abbreviation")) != _norm(material_type)
+            or (brand and brand != "generic" and candidate_brand != brand)
+        ):
+            continue
+        candidate_color = text(obj(material, "primaryColor"), "colorRgba").lstrip("#").upper()[:6]
+        if wanted_color and candidate_color != wanted_color:
+            continue
+        matches.append(node)
+    return matches[0] if len(matches) == 1 else None
 
 
 def tray_info_idx(tool: ToolState, preset: FilamentPreset | None) -> str:

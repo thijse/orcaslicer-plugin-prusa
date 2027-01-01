@@ -32,7 +32,7 @@ class PrusaPage(orca.pages.PagesPluginCapabilityBase):
         for tab in TABS:
             self._routes.update(tab(self).handlers())
         self._routes["init"] = self._init
-        self._watch = FilamentWatch(runtime(), self._open_finder)
+        self._watch: FilamentWatch | None = None
 
     def _open_finder(self, tool: int) -> None:
         # The plugin API can't switch tabs; the dialog is open when the user opens the Prusa tab.
@@ -62,7 +62,8 @@ class PrusaPage(orca.pages.PagesPluginCapabilityBase):
                 slots, colours = filament_slots()
                 view["filaments"] = filament_sync.compare(rt.snapshot.tools, rt.presets, slots, colours)
                 recent(rt.settings.data_dir).note_slots(slots, rt.presets)
-                self._watch.check(rt.snapshot.tools, slots)
+                if self._watch is not None:
+                    self._watch.check(rt.snapshot.tools, slots)
             except Exception:
                 LOG.exception("could not read the printer preset")
         if rt.snapshot is not None and not rt.identity_error:
@@ -95,6 +96,8 @@ class PrusaPage(orca.pages.PagesPluginCapabilityBase):
 
     def _init(self, message: dict[str, Any]) -> None:
         rt = runtime()
+        if self._watch is None:
+            self._watch = FilamentWatch(rt, self._open_finder)
         if self._on_task not in rt.tasks.listeners:
             rt.tasks.listeners.append(self._on_task)
         try:
